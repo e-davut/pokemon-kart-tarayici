@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="tr">
+<head><meta charset="utf-8" /><title>probe runtime</title></head>
+<body>
+<pre id="out"></pre>
+<script src="vendor/opencv.js"></script>
+<script>
+(function () {
+  const t0 = Date.now();
+  const mark = (s) => {
+    document.getElementById("out").textContent += s + "\n";
+    document.title = "ST:" + s;
+    try { fetch("/mark/" + encodeURIComponent(s), { keepalive: true }).catch(function () {}); } catch (e) {}
+  };
+  mark("script_done cv=" + (typeof window.cv));
+  if (window.cv) {
+    try {
+      window.cv.onRuntimeInitialized = function () {
+        mark("RUNTIME_OK_" + (Date.now() - t0) + "ms");
+      };
+      mark("hook_set");
+    } catch (e) {
+      mark("hook_error " + e.message);
+    }
+  }
+  setTimeout(function () {
+    mark("after3s cv.Mat=" + (window.cv ? typeof window.cv.Mat : "none") +
+         " imread=" + (window.cv ? typeof window.cv.imread : "none"));
+  }, 3000);
+  setTimeout(function () {
+    mark("after8s");
+  }, 8000);
+})();
+</script>
+</body>
+</html>

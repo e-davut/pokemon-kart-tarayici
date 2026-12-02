@@ -1,0 +1,179 @@
+﻿<!doctype html>
+<html lang="tr">
+<head><meta charset="utf-8" /><title>probe full heap + cv</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+(function () {
+  const mark = (s) => {
+    document.getElementById("out").textContent += s + "\n";
+    document.title = "ST:" + String(s).slice(0, 80);
+    try { fetch("/mark/" + encodeURIComponent(s), { keepalive: true }).catch(function () {}); } catch (e) {}
+  };
+  const base = new URL(".", document.baseURI);
+
+  async function fetchBuffer(url) {
+    const resp = await fetch(url);
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+    }
+    const out = new Uint8Array(loaded);
+    let off = 0;
+    for (const chunk of chunks) { out.set(chunk, off); off += chunk.byteLength; }
+    return out.buffer;
+  }
+
+  (async () => {
+    try {
+      mark("start");
+      const ort = await import(new URL("vendor/ort.wasm.min.mjs", base).href);
+      ort.env.wasm.wasmPaths = new URL("vendor/", base).href;
+      ort.env.wasm.numThreads = 1;
+      mark("ort_module");
+      const session = await ort.InferenceSession.create(
+        new URL("model/mobilenetv3_card.onnx", base).href,
+        { executionProviders: ["wasm"], graphOptimizationLevel: "all" }
+      );
+      mark("ort_session");
+
+      const cardsResp = await fetch(new URL("data/cards.json", base).href);
+      const cards = JSON.parse(await cardsResp.text());
+      const idMap = new Map(cards.map((c, i) => [c.id, i]));
+      mark("cards_ok " + cards.length + " map=" + idMap.size);
+
+      const binA = await fetchBuffer(new URL("data/embeddings.bin", base).href);
+      const binB = await fetchBuffer(new URL("data/embeddings_bottom.bin", base).href);
+      const arrA = new Int8Array(binA);
+      const arrB = new Int8Array(binB);
+      mark("bins_ok " + (arrA.length + arrB.length));
+
+      const imgResp = await fetch("selftest.jpg");
+      const imgBlob = await imgResp.blob();
+      const img = await createImageBitmap(imgBlob, { imageOrientation: "from-image" });
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      mark("canvas_ok");
+
+      const script = document.createElement("script");
+      script.src = "vendor/opencv.js";
+      document.head.appendChild(script);
+      const t0 = Date.now();
+      let first = true;
+      const timer = setInterval(async () => {
+        if (first && window.cv) {
+          first = false;
+          mark("cv_obj_in_" + (Date.now() - t0));
+        }
+        if (window.cv && typeof window.cv.Mat === "function" &&
+            typeof window.cv.imread === "function") {
+          clearInterval(timer);
+          mark("cv_ok_in_" + (Date.now() - t0));
+          try {
+            const work = document.createElement("canvas");
+            work.width = 800;
+            work.height = 600;
+            work.getContext("2d").drawImage(img, 0, 0, 800, 600);
+            mark("op_start");
+            const src = window.cv.imread(work);
+            mark("op_imread");
+            const gray = new window.cv.Mat();
+            window.cv.cvtColor(src, gray, window.cv.COLOR_RGBA2GRAY);
+            mark("op_gray");
+            const blur = new window.cv.Mat();
+            window.cv.GaussianBlur(gray, blur, new window.cv.Size(7, 7), 0, 0, window.cv.BORDER_DEFAULT);
+            mark("op_blur7");
+            const edges = new window.cv.Mat();
+            window.cv.Canny(blur, edges, 50, 150);
+            mark("op_canny");
+            const kernel = window.cv.getStructuringElement(window.cv.MORPH_RECT, new window.cv.Size(7, 7));
+            const closed = new window.cv.Mat();
+            window.cv.morphologyEx(edges, closed, window.cv.MORPH_CLOSE, kernel, new window.cv.Point(-1, -1), 2);
+            mark("op_close7");
+            const contours = new window.cv.MatVector();
+            const hierarchy = new window.cv.Mat();
+            window.cv.findContours(
+              closed, contours, hierarchy,
+              window.cv.RETR_LIST, window.cv.CHAIN_APPROX_SIMPLE
+            );
+            mark("op_contours_" + contours.size());
+            const total = contours.size();
+            let biggest = null;
+            let biggestArea = 0;
+            for (let i = 0; i < Math.min(total, 300); i++) {
+              const cnt = contours.get(i);
+              try {
+                const peri = window.cv.arcLength(cnt, true);
+                if (peri < 100) continue;
+                let approx = null;
+                for (const eps of [0.02, 0.03, 0.04]) {
+                  const a = new window.cv.Mat();
+                  window.cv.approxPolyDP(cnt, a, eps * peri, true);
+                  if (a.rows === 4) { approx = a; break; }
+                  a.delete();
+                }
+                if (!approx) continue;
+                const area = window.cv.contourArea(cnt);
+                if (area > biggestArea) {
+                  biggestArea = area;
+                  biggest = [];
+                  for (let j = 0; j < 4; j++) {
+                    biggest.push([approx.data32S[j * 2], approx.data32S[j * 2 + 1]]);
+                  }
+                }
+                approx.delete();
+              } finally {
+                cnt.delete();
+              }
+            }
+            mark("op_loop_biggest_" + Math.round(biggestArea));
+            if (biggest) {
+              const srcPts = window.cv.matFromArray(4, 1, window.cv.CV_32FC2, [
+                biggest[0][0], biggest[0][1],
+                biggest[1][0], biggest[1][1],
+                biggest[2][0], biggest[2][1],
+                biggest[3][0], biggest[3][1],
+              ]);
+              mark("op_matfromarray");
+              const dstPts = window.cv.matFromArray(4, 1, window.cv.CV_32FC2, [
+                0, 0, 244, 0, 244, 341, 0, 341,
+              ]);
+              const M = window.cv.getPerspectiveTransform(srcPts, dstPts);
+              mark("op_perspective");
+              const out = new window.cv.Mat();
+              window.cv.warpPerspective(
+                src, out, M, new window.cv.Size(245, 342),
+                window.cv.INTER_AREA, window.cv.BORDER_CONSTANT,
+                new window.cv.Scalar(0, 0, 0, 255)
+              );
+              mark("op_warp");
+              const outCanvas = document.createElement("canvas");
+              window.cv.imshow(outCanvas, out);
+              mark("op_imshow");
+            }
+            mark("op_ALL_DONE");
+            mark("ort_run_start");
+            const inputData = new Float32Array(3 * 224 * 224);
+            const inputTensor = new ort.Tensor("float32", inputData, [1, 3, 224, 224]);
+            const out = await session.run({ input: inputTensor });
+            mark("ort_run_ok_" + out.embedding.data.length);
+          } catch (e) {
+            mark("op_ERROR " + e.message);
+          }
+        }
+      }, 200);
+    } catch (err) {
+      mark("ERROR " + (err && err.message ? err.message : err));
+    }
+  })();
+})();
+</script>
+</body>
+</html>

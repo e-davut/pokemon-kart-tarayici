@@ -1,0 +1,20 @@
+{
+  "name": "Pokémon Kart Tarayıcı",
+  "short_name": "Kart Tarayıcı",
+  "description": "Pokémon kartlarını kamera ile tanı, koleksiyonunu ve fiyatlarını gör.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0e1220",
+  "theme_color": "#0e1220",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

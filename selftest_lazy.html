@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <title>engine selftest (lazy cv)</title>
+  <script>window.PK_LOCAL_ENGINE = true; window.PK_LAZY_CV = true; window.PK_DEBUG_MARKS = true;</script>
+  <script src="engine.js"></script>
+</head>
+<body>
+<pre id="out">BAŞLADI</pre>
+<script>
+(async () => {
+  const out = document.getElementById("out");
+  const mark = (s) => {
+    out.textContent += s + "\n";
+    document.title = "ST:" + String(s).slice(0, 80);
+    try { fetch("/mark/" + encodeURIComponent("page_" + s), { keepalive: true }).catch(function () {}); } catch (e) {}
+  };
+  try {
+    mark("init");
+    await PKEngine.init();
+    mark("ready");
+    const resp = await fetch("selftest.jpg");
+    const blob = await resp.blob();
+    const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    mark("image_ready");
+    const result = await PKEngine.identifyCanvas(canvas, 12);
+    mark("done " + result.results.map((r) =>
+      r.matches[0] ? `${r.matches[0].id}:${r.matches[0].score}` : "-").join(","));
+  } catch (err) {
+    mark("ERROR " + (err && err.message ? err.message : err));
+  }
+})();
+</script>
+</body>
+</html>

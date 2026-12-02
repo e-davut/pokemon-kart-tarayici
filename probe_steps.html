@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="tr">
+<head><meta charset="utf-8" /><title>probe steps</title></head>
+<body>
+<pre id="out"></pre>
+<script src="vendor/opencv.js"></script>
+<script>
+(function () {
+  const t0 = Date.now();
+  const mark = (s) => {
+    document.getElementById("out").textContent += s + "\n";
+    document.title = "ST:" + String(s).slice(0, 80);
+    try { fetch("/mark/" + encodeURIComponent(String(s)), { keepalive: true }).catch(function () {}); } catch (e) {}
+  };
+
+  function runWhenReady() {
+    if (!(window.cv && typeof window.cv.Mat === "function")) {
+      setTimeout(runWhenReady, 100);
+      return;
+    }
+    // give the WASM runtime a moment to finish its async init
+    setTimeout(run, 500);
+  }
+
+  function run() {
+    mark("run_start_" + (Date.now() - t0) + "ms");
+    try {
+      const img = new Image();
+      img.onload = function () {
+        mark("img_loaded");
+        try {
+          stepDetection(img);
+        } catch (e) {
+          mark("ERR_step " + e.message);
+        }
+      };
+      img.onerror = function () { mark("img_error"); };
+      img.src = "selftest_binder.jpg";
+    } catch (e) {
+      mark("ERR_run " + e.message);
+    }
+  }
+
+  function stepDetection(img) {
+    const cv = window.cv;
+    const scale = Math.min(1, 800 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    let t = performance.now();
+    const src = cv.imread(canvas);
+    mark("imread_" + Math.round(performance.now() - t) + "ms");
+
+    const gray = new cv.Mat();
+    t = performance.now();
+    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+    mark("gray_" + Math.round(performance.now() - t) + "ms");
+
+    const blur = new cv.Mat();
+    t = performance.now();
+    cv.GaussianBlur(gray, blur, new cv.Size(7, 7), 0, 0, cv.BORDER_DEFAULT);
+    mark("blur_" + Math.round(performance.now() - t) + "ms");
+
+    const data = blur.data;
+    const stride = Math.max(1, Math.floor(data.length / 100000));
+    const hist = new Uint32Array(256);
+    let count = 0;
+    for (let i = 0; i < data.length; i += stride) { hist[data[i]]++; count++; }
+    let cum = 0, median = 0;
+    for (let i = 0; i < 256; i++) { cum += hist[i]; if (cum >= count / 2) { median = i; break; } }
+    const lo = Math.max(50, Math.min(255, Math.round(0.65 * median)));
+    const hi = Math.max(150, Math.min(255, Math.round(1.35 * median)));
+    mark("median_" + median);
+
+    const edges = new cv.Mat();
+    t = performance.now();
+    cv.Canny(blur, edges, lo, hi, 3, false);
+    mark("canny_" + Math.round(performance.now() - t) + "ms");
+
+    const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(7, 7));
+    const closed = new cv.Mat();
+    t = performance.now();
+    cv.morphologyEx(edges, closed, cv.MORPH_CLOSE, kernel, new cv.Point(-1, -1), 2);
+    mark("close_" + Math.round(performance.now() - t) + "ms");
+
+    const contours = new cv.MatVector();
+    const hierarchy = new cv.Mat();
+    t = performance.now();
+    cv.findContours(closed, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    mark("contours_" + contours.size() + "_" + Math.round(performance.now() - t) + "ms");
+
+    t = performance.now();
+    let processed = 0;
+    const total = Math.min(contours.size(), 2000);
+    for (let i = 0; i < total; i++) {
+      const cnt = contours.get(i);
+      try {
+        const r = cv.boundingRect(cnt);
+        if (r.width * r.height >= 0.02 * canvas.width * canvas.height) processed++;
+      } finally {
+        cnt.delete();
+      }
+    }
+    mark("loop_" + total + "_" + Math.round(performance.now() - t) + "ms_big" + processed);
+    mark("DONE");
+  }
+
+  runWhenReady();
+})();
+</script>
+</body>
+</html>

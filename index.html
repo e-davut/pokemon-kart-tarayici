@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e1220" />
+  <title>Pokémon Kart Tarayıcı</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="bolt">⚡</span> Kart Tarayıcı</div>
+    <div id="server-status" class="status" title="Sunucu durumu"><span class="dot"></span></div>
+  </header>
+
+  <main id="main">
+    <section id="view-scan" class="view active">
+      <div class="hero">
+        <h1 class="hero-title">Kartı çerçeveye al,<br />gerisini bize bırak.</h1>
+        <p class="hero-sub">Kartın fotoğrafını çek — otomatik bulunur, eşlenir ve fiyatı çıkarılır.</p>
+        <div class="scan-actions">
+          <button id="btn-live" class="btn primary big">📷 Canlı Tara</button>
+          <button id="btn-binder" class="btn ghost">📄 Binder Sayfası (9'lu)</button>
+          <button id="btn-photo" class="btn ghost small">📸 Tek fotoğraf çek</button>
+        </div>
+        <input id="file-input" type="file" accept="image/*" capture="environment" hidden />
+        <input id="binder-input" type="file" accept="image/*" hidden />
+      </div>
+      <div id="live-container" class="live hidden">
+        <div class="live-stage">
+          <video id="live-video" playsinline muted autoplay></video>
+          <canvas id="live-overlay"></canvas>
+        </div>
+        <div class="live-hud">
+          <span id="live-hint" class="live-hint">Kartı çerçeveye al…</span>
+          <div class="live-buttons">
+            <button id="btn-live-retry" class="btn small ghost">🔄 Tekrar</button>
+            <button id="btn-live-stop" class="btn small ghost">Durdur</button>
+          </div>
+        </div>
+      </div>
+      <div id="scan-status" class="scan-status hidden"><span class="spinner"></span><span>Kartlar aranıyor…</span></div>
+      <div id="scan-results" class="scan-results"></div>
+    </section>
+
+    <section id="view-collection" class="view">
+      <div class="toolbar">
+        <input id="filter-name" type="search" placeholder="Pokémon adı ara" />
+        <select id="filter-set"><option value="">Tüm setler</option></select>
+      </div>
+      <div class="toolbar wrap">
+        <select id="group-by">
+          <option value="name">Pokémon'a göre</option>
+          <option value="set">Set'e göre</option>
+          <option value="flat">Düz liste</option>
+        </select>
+        <button id="btn-export-json" class="btn small ghost">⬇ JSON</button>
+        <button id="btn-export-csv" class="btn small ghost">⬇ CSV</button>
+        <button id="btn-import-json" class="btn small ghost">⬆ İçe aktar</button>
+        <input id="import-input" type="file" accept="application/json,.json" hidden />
+      </div>
+      <p id="collection-summary" class="muted summary"></p>
+      <div id="collection-set-summary" class="set-summary"></div>
+      <div id="collection-list" class="collection-list"></div>
+    </section>
+
+    <section id="view-decks" class="view">
+      <div id="deck-list-wrap">
+        <div class="toolbar">
+          <input id="deck-name-input" type="text" placeholder="Yeni deste adı (ör. Zorlu Destesi)" maxlength="60" />
+          <button id="btn-create-deck" class="btn small primary">+ Deste</button>
+        </div>
+        <div id="deck-list" class="collection-list"></div>
+      </div>
+      <div id="deck-detail" class="hidden">
+        <div class="deck-header">
+          <button id="btn-deck-back" class="btn small ghost">← Desteler</button>
+          <h2 id="deck-title" class="deck-title"></h2>
+        </div>
+        <div class="toolbar single">
+          <input id="deck-search" type="search" placeholder="Desteye kart ekle (kart adı ara)" />
+        </div>
+        <div id="deck-search-results" class="price-results"></div>
+        <p id="deck-summary" class="muted summary"></p>
+        <div id="deck-cards" class="collection-list"></div>
+      </div>
+    </section>
+
+    <section id="view-prices" class="view">
+      <div class="toolbar single">
+        <input id="price-search" type="search" placeholder="Kart adı yaz (ör. Pikachu)" />
+      </div>
+      <p class="muted summary">TCGplayer (USD) ve Cardmarket (EUR) piyasa fiyatları.</p>
+      <div id="price-results" class="price-results"></div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button class="tab active" data-view="scan"><span class="tab-icon">📷</span><span>Tara</span></button>
+    <button class="tab" data-view="collection"><span class="tab-icon">📚</span><span>Koleksiyon</span></button>
+    <button class="tab" data-view="decks"><span class="tab-icon">🗂️</span><span>Desteler</span></button>
+    <button class="tab" data-view="prices"><span class="tab-icon">💰</span><span>Fiyatlar</span></button>
+  </nav>
+
+  <div id="toast" class="toast hidden"></div>
+    <script>window.PK_LOCAL_ENGINE = true;</script>
+  <script src="engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
