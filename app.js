@@ -12,13 +12,53 @@ function el(tag, className, text) {
 }
 
 let toastTimer = null;
-function toast(message) {
+let toastActionHandler = null;
+function toast(message, action) {
   const node = $("#toast");
-  node.textContent = message;
+  toastActionHandler = null;
+  node.replaceChildren();
+  node.append(el("span", "toast-msg", message));
+  if (action && action.label && typeof action.onClick === "function") {
+    const btn = el("button", "toast-action", action.label);
+    btn.addEventListener("click", () => {
+      const handler = toastActionHandler;
+      hideToast();
+      if (handler) handler();
+    });
+    toastActionHandler = action.onClick;
+    node.append(btn);
+    node.classList.add("with-action");
+  } else {
+    node.classList.remove("with-action");
+  }
   node.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.add("hidden"), 2600);
+  toastTimer = setTimeout(hideToast, action && action.label ? 5200 : 2600);
 }
+function hideToast() {
+  clearTimeout(toastTimer);
+  toastActionHandler = null;
+  const node = $("#toast");
+  node.classList.add("hidden");
+  node.replaceChildren();
+  node.classList.remove("with-action");
+}
+
+const DECK_SIZE = 60;
+const DECK_MAX_COPIES = 4;
+const SUPERTYPE_ORDER = ["Pokémon", "Trainer", "Energy"];
+const SUPERTYPE_LABELS = { "Pokémon": "Pokémon", Trainer: "Trainer", Energy: "Enerji" };
+const TYPE_OPTIONS = [
+  ["Grass", "Çimen"],
+  ["Fire", "Ateş"],
+  ["Water", "Su"],
+  ["Lightning", "Elektrik"],
+  ["Psychic", "Psikik"],
+  ["Fighting", "Dövüş"],
+  ["Darkness", "Karanlık"],
+  ["Metal", "Metal"],
+];
+const TYPE_LABELS = Object.fromEntries(TYPE_OPTIONS);
 
 const VARIANT_LABELS = {
   normal: "Normal",
@@ -75,10 +115,15 @@ function normalizeDeck(deck) {
     id: typeof deck.id === "string" && deck.id ? deck.id : uid(),
     name: typeof deck.name === "string" && deck.name.trim() ? deck.name.trim() : "Deste",
     createdAt: Number(deck.createdAt) || Date.now(),
+    priceMode: deck.priceMode === "selected" ? "selected" : "cheapest",
     cards: Array.isArray(deck.cards)
       ? deck.cards
           .filter((c) => c && typeof c.id === "string")
-          .map((c) => ({ id: c.id, qty: Math.max(1, Math.floor(Number(c.qty) || 1)) }))
+          .map((c) => ({
+            id: c.id,
+            qty: Math.max(1, Math.floor(Number(c.qty) || 1)),
+            variant: typeof c.variant === "string" ? c.variant : "unknown",
+          }))
       : [],
   };
 }
@@ -166,6 +211,34 @@ function changeEntryQty(entry, delta) {
 function removeEntry(entry) {
   state.store.entries = state.store.entries.filter((e) => e !== entry);
   saveStore();
+}
+
+function removeEntryUndoable(entry) {
+  const index = state.store.entries.indexOf(entry);
+  if (index < 0) return;
+  const snapshot = { ...entry };
+  const card = state.cardCache.get(entry.id);
+  const name = (card && card.name) || entry.id;
+  state.store.entries.splice(index, 1);
+  saveStore();
+  renderCollection();
+  toast(`${name} çıkarıldı`, {
+    label: "Geri al",
+    onClick: () => {
+      const existing = findEntry(snapshot.id, snapshot.variant);
+      if (existing) existing.qty += snapshot.qty;
+      else {
+        state.store.entries.splice(
+          Math.min(index, state.store.entries.length),
+          0,
+          snapshot
+        );
+      }
+      saveStore();
+      renderCollection();
+      toast(`${name} geri eklendi`);
+    },
+  });
 }
 
 /* --------------------------------------------------------------- variants */
@@ -723,8 +796,10 @@ function collectionEntryRow(entry) {
 
   const qtyBox = el("div", "qty-box");
   const minus = el("button", "qty-btn", "−");
-  minus.title = "Bir azalt";
+  minus.title = entry.qty <= 1 ? "Adet 1'in altına inemez — kaldırmak için ✕ kullan" : "Bir azalt";
+  minus.disabled = entry.qty <= 1;
   minus.addEventListener("click", () => {
+    if (entry.qty <= 1) return;
     changeEntryQty(entry, -1);
     renderCollection();
   });
@@ -748,11 +823,7 @@ function collectionEntryRow(entry) {
 
   const removeBtn = el("button", "remove-btn", "✕");
   removeBtn.title = "Koleksiyondan çıkar";
-  removeBtn.addEventListener("click", () => {
-    removeEntry(entry);
-    renderCollection();
-    toast(`${card.name} çıkarıldı`);
-  });
+  removeBtn.addEventListener("click", () => removeEntryUndoable(entry));
   row.append(removeBtn);
   return row;
 }
@@ -1067,24 +1138,354 @@ async function importJsonFile(file) {
 
 /* ----------------------------------------------------------------- decks */
 
-function addCardToDeck(deck, cardId, qty) {
+const DECK_STAPLES = [
+  ["Ultra Ball", 4],
+  ["Nest Ball", 4],
+  ["Professor's Research", 4],
+  ["Arven", 2],
+  ["Boss's Orders", 2],
+  ["Iono", 2],
+  ["Buddy-Buddy Poffin", 2],
+  ["Rare Candy", 2],
+  ["Super Rod", 2],
+  ["Switch", 2],
+  ["Earthen Vessel", 2],
+  ["Pal Pad", 2],
+  ["Counter Catcher", 1],
+  ["Judge", 1],
+  ["Artazon", 1],
+  ["Night Stretcher", 1],
+  ["Poké Ball", 2],
+];
+
+function latestPrinting(cards) {
+  let best = null;
+  for (const card of cards || []) {
+    const date = (card.set && card.set.releaseDate) || "";
+    const bestDate = (best && best.set && best.set.releaseDate) || "";
+    if (!best || date > bestDate) best = card;
+  }
+  return best;
+}
+
+function hasMarketPrice(card) {
+  return cheapestVariant(card).usd != null;
+}
+
+function latestPricedPrinting(cards) {
+  const sorted = [...(cards || [])].sort((a, b) => {
+    const da = (a.set && a.set.releaseDate) || "";
+    const db = (b.set && b.set.releaseDate) || "";
+    return db.localeCompare(da);
+  });
+  return sorted.find(hasMarketPrice) || sorted[0] || null;
+}
+
+function cheapestVariant(card) {
+  const prices = (card && card.tcgplayer && card.tcgplayer.prices) || {};
+  let bestKey = null;
+  let best = null;
+  for (const [key, entry] of Object.entries(prices)) {
+    if (!entry || entry.market == null) continue;
+    if (best == null || entry.market < best) {
+      best = entry.market;
+      bestKey = key;
+    }
+  }
+  return { key: bestKey || "unknown", usd: best };
+}
+
+function variantPrice(card, variant) {
+  const prices = (card && card.tcgplayer && card.tcgplayer.prices) || {};
+  const entry = variant && prices[variant];
+  if (entry && entry.market != null) return entry.market;
+  return cheapestVariant(card).usd;
+}
+
+function eurPrice(card) {
+  const cm = (card && card.cardmarket && card.cardmarket.prices) || {};
+  if (cm.trendPrice != null) return cm.trendPrice;
+  if (cm.averageSellPrice != null) return cm.averageSellPrice;
+  if (cm.lowPrice != null) return cm.lowPrice;
+  return null;
+}
+
+function defaultVariant(card) {
+  return cheapestVariant(card).key;
+}
+
+function deckQty(deck) {
+  let qty = 0;
+  for (const item of deck.cards) qty += item.qty;
+  return qty;
+}
+
+function deckPriceKey(item) {
+  return `${item.id}::${item.variant || "unknown"}`;
+}
+
+const printingsCache = new Map();
+
+async function getPrintings(name) {
+  const key = (name || "").trim().toLowerCase();
+  if (!key) return [];
+  if (!printingsCache.has(key)) {
+    printingsCache.set(
+      key,
+      (async () => {
+        try {
+          if (isLocalEngine()) {
+            if (window.PKEngine.ensurePrices) await window.PKEngine.ensurePrices();
+            return window.PKEngine.printingsByName(name) || [];
+          }
+          const resp = await fetch(`/api/cards/printings?name=${encodeURIComponent(name)}`);
+          if (!resp.ok) return [];
+          return (await resp.json()).cards || [];
+        } catch {
+          return [];
+        }
+      })()
+    );
+  }
+  return printingsCache.get(key);
+}
+
+async function queryCatalog(opts) {
+  if (isLocalEngine()) {
+    if (window.PKEngine.ensurePrices) await window.PKEngine.ensurePrices();
+    return window.PKEngine.queryCards(opts) || [];
+  }
+  const params = new URLSearchParams();
+  const paramNames = { minRelease: "min_release" };
+  for (const [key, value] of Object.entries(opts || {})) {
+    if (value != null && value !== "") params.set(paramNames[key] || key, value);
+  }
+  const resp = await fetch(`/api/cards/query?${params.toString()}`);
+  if (!resp.ok) return [];
+  return (await resp.json()).cards || [];
+}
+
+async function deckPriceMap(deck) {
+  const map = new Map();
+  for (const item of deck.cards) {
+    const card = state.cardCache.get(item.id);
+    if (!card) {
+      map.set(deckPriceKey(item), { usd: null, eur: null });
+      continue;
+    }
+    if (deck.priceMode === "selected") {
+      map.set(deckPriceKey(item), {
+        usd: variantPrice(card, item.variant),
+        eur: eurPrice(card),
+      });
+      continue;
+    }
+    // Cheapest printing with that exact name, then its cheapest variant.
+    const printings = await getPrintings(card.name);
+    let bestUsd = null;
+    let bestEur = null;
+    for (const printing of printings) {
+      const usd = cheapestVariant(printing).usd;
+      if (usd != null && (bestUsd == null || usd < bestUsd)) bestUsd = usd;
+      const eur = eurPrice(printing);
+      if (eur != null && (bestEur == null || eur < bestEur)) bestEur = eur;
+    }
+    if (bestUsd == null) bestUsd = cheapestVariant(card).usd;
+    if (bestEur == null) bestEur = eurPrice(card);
+    map.set(deckPriceKey(item), { usd: bestUsd, eur: bestEur });
+  }
+  return map;
+}
+
+function priceTotals(deck, priceMap) {
+  let usd = 0;
+  let eur = 0;
+  let hasUsd = false;
+  let hasEur = false;
+  for (const item of deck.cards) {
+    const price = priceMap.get(deckPriceKey(item));
+    if (price && price.usd != null) {
+      usd += price.usd * item.qty;
+      hasUsd = true;
+    }
+    if (price && price.eur != null) {
+      eur += price.eur * item.qty;
+      hasEur = true;
+    }
+  }
+  return { usd: hasUsd ? usd : null, eur: hasEur ? eur : null };
+}
+
+function categoryTotals(deck, priceMap) {
+  const out = {};
+  for (const key of SUPERTYPE_ORDER.concat("other")) {
+    out[key] = { qty: 0, usd: 0, hasUsd: false };
+  }
+  for (const item of deck.cards) {
+    const card = state.cardCache.get(item.id);
+    const key = card && SUPERTYPE_ORDER.includes(card.supertype) ? card.supertype : "other";
+    out[key].qty += item.qty;
+    const price = priceMap.get(deckPriceKey(item));
+    if (price && price.usd != null) {
+      out[key].usd += price.usd * item.qty;
+      out[key].hasUsd = true;
+    }
+  }
+  return out;
+}
+
+function deckWarnings(deck) {
+  const warnings = [];
+  const total = deckQty(deck);
+  if (total > DECK_SIZE) warnings.push(`60'tan fazla kart var (${total}).`);
+  const byName = new Map();
+  for (const item of deck.cards) {
+    const card = state.cardCache.get(item.id);
+    if (!card) continue;
+    if (card.supertype === "Energy" && String(card.name || "").startsWith("Basic")) continue;
+    const key = card.name || item.id;
+    byName.set(key, (byName.get(key) || 0) + item.qty);
+  }
+  for (const [name, count] of byName) {
+    if (count > DECK_MAX_COPIES) {
+      warnings.push(`${name}: ${count} kopya (kural: en fazla ${DECK_MAX_COPIES}).`);
+    }
+  }
+  return warnings;
+}
+
+function addCardToDeck(deck, cardId, qty, variant) {
   const amount = Math.max(1, Math.floor(Number(qty) || 1));
   const existing = deck.cards.find((c) => c.id === cardId);
-  if (existing) existing.qty += amount;
-  else deck.cards.push({ id: cardId, qty: amount });
+  if (existing) {
+    existing.qty += amount;
+    if (variant && existing.variant === "unknown") existing.variant = variant;
+  } else {
+    deck.cards.push({ id: cardId, qty: amount, variant: variant || "unknown" });
+  }
   saveStore();
 }
 
-function deckTotals(deck) {
-  let qty = 0;
-  let usd = 0;
-  for (const item of deck.cards) {
-    const card = state.cardCache.get(item.id);
-    qty += item.qty;
-    const value = variantMarket(card, "unknown");
-    if (value != null) usd += value * item.qty;
+function removeDeckCardUndoable(deck, item) {
+  const index = deck.cards.indexOf(item);
+  if (index < 0) return;
+  const snapshot = { ...item };
+  const card = state.cardCache.get(item.id);
+  const name = (card && card.name) || item.id;
+  deck.cards.splice(index, 1);
+  saveStore();
+  renderDeckDetail();
+  toast(`${name} desteden çıkarıldı`, {
+    label: "Geri al",
+    onClick: () => {
+      deck.cards.splice(Math.min(index, deck.cards.length), 0, snapshot);
+      saveStore();
+      renderDeckDetail();
+      toast(`${name} geri eklendi`);
+    },
+  });
+}
+
+function uniqueDeckName(base) {
+  let name = base || "Deste";
+  let counter = 2;
+  while (state.store.decks.some((d) => d.name.toLowerCase() === name.toLowerCase())) {
+    name = `${base} (${counter++})`;
   }
-  return { unique: deck.cards.length, qty, usd };
+  return name;
+}
+
+function deleteDeckUndoable(deck) {
+  const index = state.store.decks.indexOf(deck);
+  if (index < 0) return;
+  state.store.decks.splice(index, 1);
+  saveStore();
+  renderDecks();
+  toast(`"${deck.name}" silindi`, {
+    label: "Geri al",
+    onClick: () => {
+      state.store.decks.splice(Math.min(index, state.store.decks.length), 0, deck);
+      saveStore();
+      renderDecks();
+      toast(`"${deck.name}" geri yüklendi`);
+    },
+  });
+}
+
+function renameDeck(deck) {
+  const value = window.prompt("Deste adı", deck.name);
+  if (value == null) return;
+  const name = value.trim().slice(0, 60);
+  if (!name) return;
+  if (state.store.decks.some((d) => d !== deck && d.name.toLowerCase() === name.toLowerCase())) {
+    toast("Bu isimde başka bir deste var");
+    return;
+  }
+  deck.name = name;
+  saveStore();
+  renderDecks();
+}
+
+function duplicateDeck(deck) {
+  const copy = normalizeDeck({
+    id: uid(),
+    name: uniqueDeckName(`${deck.name} (kopya)`),
+    createdAt: Date.now(),
+    priceMode: deck.priceMode,
+    cards: deck.cards.map((c) => ({ ...c })),
+  });
+  state.store.decks.push(copy);
+  saveStore();
+  renderDecks();
+  toast("Deste kopyalandı");
+}
+
+function openDeck(deck) {
+  state.currentDeckId = deck.id;
+  $("#deck-search").value = "";
+  $("#deck-search-results").replaceChildren();
+  renderDecks();
+}
+
+function deckListRow(deck, totals) {
+  const row = el("div", "coll-row deck-row");
+  const info = el("div", "coll-info");
+  info.append(el("div", "coll-name", deck.name));
+  const qty = deckQty(deck);
+  const sub = [`${qty}/${DECK_SIZE} kart`, `${deck.cards.length} farklı kart`];
+  if (totals.usd != null) sub.push(`$${totals.usd.toFixed(2)}`);
+  info.append(el("div", "coll-sub", sub.join(" · ")));
+  const bar = el("div", "mini-progress");
+  const fill = el("span");
+  fill.style.width = `${Math.min(100, (qty / DECK_SIZE) * 100)}%`;
+  fill.classList.toggle("full", qty === DECK_SIZE);
+  bar.append(fill);
+  info.append(bar);
+  row.append(info);
+
+  const actions = el("div", "deck-row-actions");
+  const rename = el("button", "icon-btn", "✎");
+  rename.title = "Yeniden adlandır";
+  rename.addEventListener("click", (event) => {
+    event.stopPropagation();
+    renameDeck(deck);
+  });
+  const copy = el("button", "icon-btn", "⧉");
+  copy.title = "Kopyala";
+  copy.addEventListener("click", (event) => {
+    event.stopPropagation();
+    duplicateDeck(deck);
+  });
+  const del = el("button", "icon-btn danger", "✕");
+  del.title = "Desteyi sil";
+  del.addEventListener("click", (event) => {
+    event.stopPropagation();
+    deleteDeckUndoable(deck);
+  });
+  actions.append(rename, copy, del);
+  row.append(actions);
+  row.addEventListener("click", () => openDeck(deck));
+  return row;
 }
 
 async function renderDecks() {
@@ -1100,10 +1501,12 @@ async function renderDecks() {
   detail.classList.add("hidden");
   listWrap.classList.remove("hidden");
   list.replaceChildren();
+  const summaryNode = $("#deck-list-summary");
+  if (summaryNode) summaryNode.textContent = "";
 
   if (!state.store.decks.length) {
     list.append(
-      el("p", "empty", "Henüz deste yok.\nYukarıdan bir isim yazıp “+ Deste” ile oluştur.")
+      el("p", "empty", "Henüz deste yok.\nYukarıdan isim yazıp “+ Deste” ile oluştur\nveya “✨ Otomatik Deste” ile hızlıca bir liste üret.")
     );
     return;
   }
@@ -1112,43 +1515,31 @@ async function renderDecks() {
   } catch {
     /* values show as unknown */
   }
+  let totalUsd = 0;
+  let hasUsd = false;
   for (const deck of state.store.decks) {
-    const row = el("div", "coll-row deck-row");
-    const info = el("div", "coll-info");
-    info.append(el("div", "coll-name", deck.name));
-    const totals = deckTotals(deck);
-    info.append(
-      el("div", "coll-sub", `${totals.unique} farklı kart · ${totals.qty} adet · $${totals.usd.toFixed(2)}`)
-    );
-    row.append(info);
-    const del = el("button", "remove-btn", "✕");
-    del.title = "Desteyi sil";
-    del.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (window.confirm(`"${deck.name}" destesi silinsin mi?`)) {
-        state.store.decks = state.store.decks.filter((d) => d !== deck);
-        saveStore();
-        renderDecks();
-        toast("Deste silindi");
-      }
-    });
-    row.append(del);
-    row.addEventListener("click", () => {
-      state.currentDeckId = deck.id;
-      $("#deck-search").value = "";
-      $("#deck-search-results").replaceChildren();
-      renderDecks();
-    });
-    list.append(row);
+    const priceMap = await deckPriceMap(deck);
+    const totals = priceTotals(deck, priceMap);
+    if (totals.usd != null) {
+      totalUsd += totals.usd;
+      hasUsd = true;
+    }
+    list.append(deckListRow(deck, totals));
+  }
+  if (summaryNode) {
+    const parts = [`${state.store.decks.length} deste`];
+    if (hasUsd) parts.push(`toplam tahmini değer $${totalUsd.toFixed(2)}`);
+    summaryNode.textContent = parts.join(" · ");
   }
 }
 
-function deckCardRow(deck, item) {
+function deckCardRow(deck, item, priceMap) {
   const card = state.cardCache.get(item.id);
   const row = el("div", "coll-row");
   if (!card) {
     const info = el("div", "coll-info");
     info.append(el("div", "coll-name", item.id));
+    info.append(el("div", "coll-sub", "Kart bilgisi yüklenemedi"));
     row.append(info);
     return row;
   }
@@ -1159,18 +1550,47 @@ function deckCardRow(deck, item) {
     .filter(Boolean)
     .join(" • ");
   info.append(el("div", "coll-sub", sub));
+
+  const variantOptions = availableVariants(card);
+  if (!variantOptions.includes(item.variant)) variantOptions.push(item.variant);
+  const variantSelect = el("select", "variant-select");
+  variantSelect.title = "Varyantı değiştir";
+  for (const variant of variantOptions) {
+    const option = el("option", null, variantLabel(variant));
+    option.value = variant;
+    if (variant === item.variant) option.selected = true;
+    variantSelect.append(option);
+  }
+  variantSelect.addEventListener("change", () => {
+    const next = variantSelect.value;
+    if (next === item.variant) return;
+    const existing = deck.cards.find((c) => c !== item && c.id === item.id && c.variant === next);
+    if (existing) {
+      existing.qty += item.qty;
+      deck.cards = deck.cards.filter((c) => c !== item);
+    } else {
+      item.variant = next;
+    }
+    saveStore();
+    renderDeckDetail();
+    toast(`Varyant güncellendi: ${variantLabel(next)}`);
+  });
+  info.append(variantSelect);
   row.append(info);
 
   const qtyBox = el("div", "qty-box");
   const minus = el("button", "qty-btn", "−");
+  minus.title = item.qty <= 1 ? "Adet 1'in altına inemez — çıkarmak için ✕ kullan" : "Bir azalt";
+  minus.disabled = item.qty <= 1;
   minus.addEventListener("click", () => {
+    if (item.qty <= 1) return;
     item.qty -= 1;
-    if (item.qty <= 0) deck.cards = deck.cards.filter((c) => c !== item);
     saveStore();
     renderDeckDetail();
   });
   const qty = el("span", "qty-value", String(item.qty));
   const plus = el("button", "qty-btn", "+");
+  plus.title = "Bir artır";
   plus.addEventListener("click", () => {
     item.qty += 1;
     saveStore();
@@ -1179,19 +1599,20 @@ function deckCardRow(deck, item) {
   qtyBox.append(minus, qty, plus);
   row.append(qtyBox);
 
+  const price = priceMap.get(deckPriceKey(item)) || { usd: null, eur: null };
   const priceBox = el("div", "coll-price");
-  const value = variantMarket(card, "unknown");
-  if (value != null) priceBox.append(el("div", "usd", formatMoney(value, "$")));
+  if (price.usd != null) {
+    priceBox.append(
+      el("div", "usd", `${deck.priceMode === "cheapest" ? "≈" : ""}${formatMoney(price.usd, "$")}`)
+    );
+  }
+  if (price.eur != null) priceBox.append(el("div", "eur", formatMoney(price.eur, "€")));
   if (!priceBox.childElementCount) priceBox.append(el("div", "eur", "—"));
   row.append(priceBox);
 
   const removeBtn = el("button", "remove-btn", "✕");
   removeBtn.title = "Desteden çıkar";
-  removeBtn.addEventListener("click", () => {
-    deck.cards = deck.cards.filter((c) => c !== item);
-    saveStore();
-    renderDeckDetail();
-  });
+  removeBtn.addEventListener("click", () => removeDeckCardUndoable(deck, item));
   row.append(removeBtn);
   return row;
 }
@@ -1203,22 +1624,90 @@ async function renderDeckDetail() {
     renderDecks();
     return;
   }
+  const deckId = deck.id;
   $("#deck-title").textContent = deck.name;
   const container = $("#deck-cards");
-  const summary = $("#deck-summary");
   container.replaceChildren();
   try {
     await ensureCards(deck.cards.map((c) => c.id));
   } catch {
     /* values show as unknown */
   }
-  const totals = deckTotals(deck);
-  summary.textContent = `${totals.unique} farklı kart · ${totals.qty} adet · tahmini toplam $${totals.usd.toFixed(2)}`;
+  if (state.currentDeckId !== deckId) return;
+
+  const priceMap = await deckPriceMap(deck);
+  if (state.currentDeckId !== deckId) return;
+  const totals = priceTotals(deck, priceMap);
+  const categories = categoryTotals(deck, priceMap);
+  const qty = deckQty(deck);
+
+  $("#deck-count").textContent = `${qty}/${DECK_SIZE}`;
+  const fill = $("#deck-progress-fill");
+  if (fill) {
+    fill.style.width = `${Math.min(100, (qty / DECK_SIZE) * 100)}%`;
+    fill.classList.toggle("over", qty > DECK_SIZE);
+    fill.classList.toggle("full", qty === DECK_SIZE);
+  }
+
+  const summaryParts = [`${deck.cards.length} farklı kart`, `${qty} adet`];
+  if (qty < DECK_SIZE) summaryParts.push(`${DECK_SIZE - qty} kart daha eklenebilir`);
+  if (qty === DECK_SIZE) summaryParts.push("deste tamam");
+  $("#deck-summary").textContent = summaryParts.join(" · ");
+
+  const catWrap = $("#deck-categories");
+  catWrap.replaceChildren();
+  for (const key of SUPERTYPE_ORDER) {
+    if (!categories[key].qty) continue;
+    const chip = el("span", "deck-cat");
+    chip.append(el("strong", null, SUPERTYPE_LABELS[key]));
+    const label = [`${categories[key].qty} kart`];
+    if (categories[key].hasUsd) label.push(`$${categories[key].usd.toFixed(2)}`);
+    chip.append(el("span", null, ` · ${label.join(" · ")}`));
+    catWrap.append(chip);
+  }
+
+  $("#deck-value-usd").textContent =
+    totals.usd != null ? formatMoney(totals.usd, "$") : "—";
+  $("#deck-value-eur").textContent =
+    totals.eur != null ? formatMoney(totals.eur, "€") : "—";
+  $("#deck-price-mode").checked = deck.priceMode === "cheapest";
+
+  const warnWrap = $("#deck-warnings");
+  warnWrap.replaceChildren();
+  const warnings = deckWarnings(deck);
+  for (const warning of warnings) warnWrap.append(el("div", "deck-warning", warning));
+  warnWrap.classList.toggle("hidden", !warnings.length);
+
   if (!deck.cards.length) {
-    container.append(el("p", "empty", "Deste boş. Yukarıdan kart arayıp ekle."));
+    container.append(
+      el("p", "empty", "Deste boş. Yukarıdaki aramadan kart ekle\nveya “✨ Otomatik Deste” ile üret.")
+    );
     return;
   }
-  for (const item of deck.cards) container.append(deckCardRow(deck, item));
+
+  const groups = { "Pokémon": [], Trainer: [], Energy: [], other: [] };
+  for (const item of deck.cards) {
+    const card = state.cardCache.get(item.id);
+    const key = card && SUPERTYPE_ORDER.includes(card.supertype) ? card.supertype : "other";
+    groups[key].push(item);
+  }
+  for (const key of SUPERTYPE_ORDER.concat("other")) {
+    const items = groups[key];
+    if (!items.length) continue;
+    const head = el("div", "group-head");
+    head.append(el("strong", null, key === "other" ? "Diğer" : SUPERTYPE_LABELS[key]));
+    const cat = categories[key] || categories.other;
+    head.append(
+      el("span", "muted", `${cat.qty} kart${cat.hasUsd ? ` · $${cat.usd.toFixed(2)}` : ""}`)
+    );
+    container.append(head);
+    items.sort((a, b) => {
+      const ca = state.cardCache.get(a.id);
+      const cb = state.cardCache.get(b.id);
+      return String((ca && ca.name) || "").localeCompare(String((cb && cb.name) || ""));
+    });
+    for (const item of items) container.append(deckCardRow(deck, item, priceMap));
+  }
 }
 
 let deckSearchTimer = null;
@@ -1229,7 +1718,7 @@ async function searchDeckCards(query) {
   const deck = state.store.decks.find((d) => d.id === state.currentDeckId);
   if (!deck || !query.trim()) return;
   try {
-    const cards = await searchCardsByQuery(query, 20);
+    const cards = await searchCardsByQuery(query, 30);
     if (!cards.length) {
       results.append(el("p", "muted summary", "Sonuç bulunamadı."));
       return;
@@ -1245,13 +1734,17 @@ async function searchDeckCards(query) {
         .join(" • ");
       info.append(el("div", "coll-sub", sub));
       row.append(info);
+      const variant = defaultVariant(card);
       const priceBox = el("div", "coll-price");
-      const value = variantMarket(card, "unknown");
+      const value = variantPrice(card, variant);
       if (value != null) priceBox.append(el("div", "usd", formatMoney(value, "$")));
+      if (variant && variant !== "unknown") {
+        priceBox.append(el("div", "eur", variantLabel(variant)));
+      }
       row.append(priceBox);
       const add = el("button", "deck-add", "+ Ekle");
       add.addEventListener("click", () => {
-        addCardToDeck(deck, card.id, 1);
+        addCardToDeck(deck, card.id, 1, variant);
         renderDeckDetail();
         toast(`${card.name} desteye eklendi`);
       });
@@ -1261,6 +1754,371 @@ async function searchDeckCards(query) {
   } catch (err) {
     results.append(el("p", "empty", `Arama başarısız: ${err.message}`));
   }
+}
+
+/* --------------------------------------------------------- auto deck */
+
+async function generateAutoDeck(nameQuery, type) {
+  const query = (nameQuery || "").trim();
+  let signature = null;
+  if (query) {
+    const printings = await getPrintings(query);
+    if (!printings.length) throw new Error(`Kart bulunamadı: ${query}`);
+    signature = latestPricedPrinting(printings);
+    if (!signature) throw new Error(`Kart bulunamadı: ${query}`);
+    if (signature.supertype !== "Pokémon") {
+      throw new Error("Otomatik deste için bir Pokémon adı yaz (Trainer/Enerji olmaz).");
+    }
+    if (signature.types && signature.types.length) type = signature.types[0];
+  }
+  if (!type) throw new Error("Bir tür seç veya bir Pokémon adı yaz.");
+
+  const items = new Map();
+  const usedNames = new Set();
+  let pokemonQty = 0;
+  let trainerQty = 0;
+  let energyQty = 0;
+
+  function addCard(card, qty) {
+    if (!card || qty <= 0) return;
+    state.cardCache.set(card.id, card);
+    const amount = Math.min(DECK_MAX_COPIES, Math.floor(qty));
+    const existing = items.get(card.id);
+    if (existing) existing.qty += amount;
+    else {
+      items.set(card.id, { id: card.id, qty: amount, variant: defaultVariant(card) });
+    }
+    if (card.supertype === "Pokémon") pokemonQty += amount;
+    else if (card.supertype === "Trainer") trainerQty += amount;
+    else if (card.supertype === "Energy") energyQty += amount;
+    usedNames.add(String(card.name || "").toLowerCase());
+  }
+
+  async function pickPriced(card) {
+    const printings = await getPrintings(card && card.name);
+    return latestPricedPrinting(printings) || card;
+  }
+
+  const minRelease = "2020/01/01";
+
+  // 1) Signature Pokémon + other basic Pokémon of the same type.
+  if (signature) addCard(signature, DECK_MAX_COPIES);
+  const basics = await queryCatalog({ supertype: "P", type, subtype: "Basic", minRelease, limit: 400 });
+  for (const candidate of basics) {
+    if (pokemonQty >= 16) break;
+    const key = String(candidate.name || "").toLowerCase();
+    if (!key || usedNames.has(key)) continue;
+    const card = await pickPriced(candidate);
+    if (!hasMarketPrice(card)) continue;
+    addCard(card, Math.min(DECK_MAX_COPIES, 16 - pokemonQty));
+  }
+  if (pokemonQty < 16) {
+    const more = await queryCatalog({ supertype: "P", type, minRelease, limit: 400 });
+    for (const candidate of more) {
+      if (pokemonQty >= 16) break;
+      const key = String(candidate.name || "").toLowerCase();
+      if (!key || usedNames.has(key)) continue;
+      const card = await pickPriced(candidate);
+      if (!hasMarketPrice(card)) continue;
+      addCard(card, Math.min(DECK_MAX_COPIES, 16 - pokemonQty));
+    }
+  }
+
+  // 2) Basic energy of that type (unlimited copies by the rules).
+  const energyPrintings = await getPrintings(`Basic ${type} Energy`);
+  if (energyPrintings.length) {
+    const energy = latestPricedPrinting(energyPrintings);
+    state.cardCache.set(energy.id, energy);
+    items.set(energy.id, { id: energy.id, qty: 12, variant: defaultVariant(energy) });
+    energyQty += 12;
+    usedNames.add(String(energy.name || "").toLowerCase());
+  }
+
+  // 3) Staple trainers, then fill with recent trainers.
+  let remaining = DECK_SIZE - energyQty - pokemonQty;
+  for (const [name, count] of DECK_STAPLES) {
+    if (remaining <= 0) break;
+    const printings = await getPrintings(name);
+    if (!printings.length) continue;
+    const card = latestPricedPrinting(printings);
+    if (!card) continue;
+    const qty = Math.min(count, remaining);
+    addCard(card, qty);
+    remaining -= qty;
+  }
+  if (remaining > 0) {
+    const trainers = await queryCatalog({ supertype: "T", minRelease, limit: 400 });
+    for (const candidate of trainers) {
+      if (remaining <= 0) break;
+      const key = String(candidate.name || "").toLowerCase();
+      if (!key || usedNames.has(key)) continue;
+      const card = await pickPriced(candidate);
+      if (!hasMarketPrice(card)) continue;
+      const qty = Math.min(2, remaining);
+      addCard(card, qty);
+      remaining -= qty;
+    }
+  }
+  if (remaining > 0) {
+    const more = await queryCatalog({ supertype: "P", type, minRelease, limit: 400 });
+    for (const candidate of more) {
+      if (remaining <= 0) break;
+      const key = String(candidate.name || "").toLowerCase();
+      if (!key || usedNames.has(key)) continue;
+      const card = await pickPriced(candidate);
+      if (!hasMarketPrice(card)) continue;
+      const qty = Math.min(DECK_MAX_COPIES, remaining);
+      addCard(card, qty);
+      remaining -= qty;
+    }
+  }
+
+  const cards = [...items.values()];
+  return {
+    type,
+    signature,
+    cards,
+    defaultName: `${signature ? signature.name : TYPE_LABELS[type] || type} Tema Destesi`,
+    complete: deckQty({ cards }) === DECK_SIZE,
+  };
+}
+
+async function renderAutoDeckPreview(result) {
+  const wrap = $("#autodeck-result");
+  wrap.replaceChildren();
+  const tempDeck = { cards: result.cards, priceMode: "cheapest" };
+  const cheapMap = await deckPriceMap(tempDeck);
+  const cheapTotals = priceTotals(tempDeck, cheapMap);
+  const categories = categoryTotals(tempDeck, cheapMap);
+  tempDeck.priceMode = "selected";
+  const selectedMap = await deckPriceMap(tempDeck);
+  const selectedTotals = priceTotals(tempDeck, selectedMap);
+
+  const head = el("div", "autodeck-card");
+  const title = el("div", "autodeck-title", result.defaultName);
+  if (result.signature) {
+    title.append(el("span", "muted", ` · ${TYPE_LABELS[result.type] || result.type}`));
+  }
+  head.append(title);
+  const counts = SUPERTYPE_ORDER.filter((key) => categories[key].qty)
+    .map((key) => `${SUPERTYPE_LABELS[key]} ${categories[key].qty}`)
+    .join(" · ");
+  head.append(el("div", "coll-sub", `${deckQty(tempDeck)}/${DECK_SIZE} kart · ${counts}`));
+  const priceLine = el("div", "autodeck-price");
+  if (cheapTotals.usd != null) {
+    priceLine.append(el("span", null, `En ucuz baskı ≈${formatMoney(cheapTotals.usd, "$")}`));
+  }
+  if (selectedTotals.usd != null) {
+    priceLine.append(el("span", "muted", `Seçili baskı ≈${formatMoney(selectedTotals.usd, "$")}`));
+  }
+  head.append(priceLine);
+  const nameInput = el("input", "autodeck-name-input");
+  nameInput.type = "text";
+  nameInput.maxLength = 60;
+  nameInput.value = result.defaultName;
+  nameInput.setAttribute("aria-label", "Deste adı");
+  head.append(nameInput);
+  const actions = el("div", "result-actions");
+  const save = el("button", "btn small primary", "Desteye kaydet");
+  save.addEventListener("click", () => saveAutoDeck(result, nameInput.value));
+  const again = el("button", "btn small ghost", "Yeniden üret");
+  again.addEventListener("click", () => {
+    generateAutoDeck($("#autodeck-name").value, $("#autodeck-type").value)
+      .then((next) => renderAutoDeckPreview(next))
+      .catch((err) => toast(`Üretim hatası: ${err.message}`));
+  });
+  actions.append(save, again);
+  head.append(actions);
+  if (!result.complete) {
+    head.append(el("div", "deck-warning", "Katalogda yeterli kart bulunamadı; liste 60'ın altında."));
+  }
+  wrap.append(head);
+
+  const groups = { "Pokémon": [], Trainer: [], Energy: [], other: [] };
+  for (const item of result.cards) {
+    const card = state.cardCache.get(item.id);
+    const key = card && SUPERTYPE_ORDER.includes(card.supertype) ? card.supertype : "other";
+    groups[key].push(item);
+  }
+  for (const key of SUPERTYPE_ORDER) {
+    const items = groups[key];
+    if (!items.length) continue;
+    const headRow = el("div", "group-head");
+    headRow.append(el("strong", null, SUPERTYPE_LABELS[key]));
+    headRow.append(el("span", "muted", `${categories[key].qty} kart`));
+    wrap.append(headRow);
+    items.sort((a, b) => {
+      const ca = state.cardCache.get(a.id);
+      const cb = state.cardCache.get(b.id);
+      return String((ca && ca.name) || "").localeCompare(String((cb && cb.name) || ""));
+    });
+    for (const item of items) {
+      const card = state.cardCache.get(item.id);
+      const row = el("div", "coll-row");
+      row.append(thumbImg(card, "coll-thumb"));
+      const info = el("div", "coll-info");
+      info.append(el("div", "coll-name", card.name || "?"));
+      info.append(
+        el(
+          "div",
+          "coll-sub",
+          [card.set && card.set.name, card.number ? `#${card.number}` : null]
+            .filter(Boolean)
+            .join(" • ")
+        )
+      );
+      row.append(info);
+      row.append(el("div", "qty-value", `×${item.qty}`));
+      const price = cheapMap.get(deckPriceKey(item));
+      if (price && price.usd != null) {
+        row.append(el("div", "coll-price usd", formatMoney(price.usd, "$")));
+      }
+      wrap.append(row);
+    }
+  }
+}
+
+function saveAutoDeck(result, name) {
+  const suggested = uniqueDeckName(result.defaultName);
+  const finalName = String(name || "").trim().slice(0, 60) || suggested;
+  const deck = normalizeDeck({
+    id: uid(),
+    name: uniqueDeckName(finalName),
+    createdAt: Date.now(),
+    priceMode: "cheapest",
+    cards: result.cards.map((c) => ({ ...c })),
+  });
+  state.store.decks.push(deck);
+  saveStore();
+  $("#autodeck-panel").classList.add("hidden");
+  openDeck(deck);
+  toast(`"${deck.name}" oluşturuldu`);
+}
+
+/* --------------------------------------------------- deck text import/export */
+
+async function buildDeckText(deck) {
+  await ensureCards(deck.cards.map((c) => c.id));
+  const groups = { "Pokémon": [], Trainer: [], Energy: [], other: [] };
+  for (const item of deck.cards) {
+    const card = state.cardCache.get(item.id);
+    const key = card && SUPERTYPE_ORDER.includes(card.supertype) ? card.supertype : "other";
+    groups[key].push(item);
+  }
+  const lines = [];
+  for (const key of SUPERTYPE_ORDER.concat("other")) {
+    const items = groups[key];
+    if (!items.length) continue;
+    const label = key === "other" ? "Other" : key;
+    const total = items.reduce((sum, item) => sum + item.qty, 0);
+    lines.push(`${label}: ${total}`);
+    items.sort((a, b) => {
+      const ca = state.cardCache.get(a.id);
+      const cb = state.cardCache.get(b.id);
+      return String((ca && ca.name) || "").localeCompare(String((cb && cb.name) || ""));
+    });
+    for (const item of items) {
+      const card = state.cardCache.get(item.id);
+      if (!card) continue;
+      const set = (card.set && card.set.name) || "?";
+      lines.push(`${item.qty} ${card.name} (${set} #${card.number})`);
+    }
+    lines.push("");
+  }
+  lines.push(`Total Cards: ${deckQty(deck)}`);
+  return lines.join("\n");
+}
+
+async function copyDeckText(deck) {
+  const text = await buildDeckText(deck);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Deste metni kopyalandı");
+  } catch {
+    const area = el("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+    toast("Deste metni kopyalandı");
+  }
+}
+
+async function downloadDeckText(deck) {
+  const text = await buildDeckText(deck);
+  const safe = deck.name.replace(/[^\w\-]+/g, "-").replace(/^-+|-+$/g, "") || "deste";
+  downloadBlob(`${safe}.txt`, new Blob([text], { type: "text/plain;charset=utf-8" }));
+}
+
+function parseDeckLine(line) {
+  const match = line.match(/^(\d+)\s*[xX]?\s+(.+?)\s*$/);
+  if (!match) return null;
+  const qty = Number(match[1]);
+  if (!qty) return null;
+  let rest = match[2].trim();
+  let setName = null;
+  let number = null;
+  const withNumber = rest.match(/^(.+?)\s*\((.+?)\s+#([^)]+)\)\s*$/);
+  if (withNumber) {
+    rest = withNumber[1].trim();
+    setName = withNumber[2].trim();
+    number = withNumber[3].trim();
+  } else {
+    const withSet = rest.match(/^(.+?)\s*\((.+)\)\s*$/);
+    if (withSet) {
+      rest = withSet[1].trim();
+      setName = withSet[2].trim();
+    }
+  }
+  return { qty, name: rest, setName, number };
+}
+
+async function importDeckText(deck, text) {
+  let added = 0;
+  let totalQty = 0;
+  const missing = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^(pok[eé]mon|trainer|energy|other|total cards)\s*:/i.test(line)) continue;
+    const parsed = parseDeckLine(line);
+    if (!parsed) continue;
+    const printings = await getPrintings(parsed.name);
+    if (!printings.length) {
+      missing.push(parsed.name);
+      continue;
+    }
+    let card = null;
+    if (parsed.number != null) {
+      card = printings.find(
+        (p) =>
+          String(p.number) === String(parsed.number) &&
+          (!parsed.setName ||
+            String((p.set && p.set.name) || "").toLowerCase() === parsed.setName.toLowerCase())
+      );
+    }
+    if (!card && parsed.setName) {
+      card = printings.find(
+        (p) => String((p.set && p.set.name) || "").toLowerCase() === parsed.setName.toLowerCase()
+      );
+    }
+    if (!card) card = latestPricedPrinting(printings) || latestPrinting(printings);
+    addCardToDeck(deck, card.id, parsed.qty, defaultVariant(card));
+    added += 1;
+    totalQty += parsed.qty;
+  }
+  saveStore();
+  renderDeckDetail();
+  if (!added) {
+    toast("Hiç satır okunamadı — biçim: 4 Charizard (Set #4)");
+    return;
+  }
+  let message = `${added} satır (${totalQty} kart) içe aktarıldı`;
+  if (missing.length) message += ` · ${missing.length} bulunamadı`;
+  toast(message);
 }
 
 /* ----------------------------------------------------------- price search */
@@ -1408,11 +2266,69 @@ function init() {
       toast("Bu isimde bir deste zaten var");
       return;
     }
-    state.store.decks.push({ id: uid(), name, createdAt: Date.now(), cards: [] });
+    state.store.decks.push({
+      id: uid(),
+      name,
+      createdAt: Date.now(),
+      priceMode: "cheapest",
+      cards: [],
+    });
     saveStore();
     input.value = "";
     renderDecks();
     toast(`"${name}" destesi oluşturuldu`);
+  });
+
+  $("#btn-autodeck").addEventListener("click", () => {
+    const panel = $("#autodeck-panel");
+    panel.classList.toggle("hidden");
+    if (!panel.classList.contains("hidden")) $("#autodeck-name").focus();
+  });
+  $("#btn-autodeck-close").addEventListener("click", () => {
+    $("#autodeck-panel").classList.add("hidden");
+  });
+  $("#btn-autodeck-generate").addEventListener("click", () => {
+    const button = $("#btn-autodeck-generate");
+    button.disabled = true;
+    button.textContent = "Üretiliyor…";
+    generateAutoDeck($("#autodeck-name").value, $("#autodeck-type").value)
+      .then((result) => renderAutoDeckPreview(result))
+      .catch((err) => toast(`Üretim hatası: ${err.message}`))
+      .finally(() => {
+        button.disabled = false;
+        button.textContent = "Üret";
+      });
+  });
+
+  $("#btn-deck-rename").addEventListener("click", () => {
+    const deck = state.store.decks.find((d) => d.id === state.currentDeckId);
+    if (deck) renameDeck(deck);
+  });
+  $("#btn-deck-export").addEventListener("click", () => {
+    const deck = state.store.decks.find((d) => d.id === state.currentDeckId);
+    if (deck) downloadDeckText(deck).catch((err) => toast(`Dışa aktarım hatası: ${err.message}`));
+  });
+  $("#btn-deck-copy").addEventListener("click", () => {
+    const deck = state.store.decks.find((d) => d.id === state.currentDeckId);
+    if (deck) copyDeckText(deck).catch((err) => toast(`Kopyalama hatası: ${err.message}`));
+  });
+  $("#btn-deck-import").addEventListener("click", () => $("#deck-import-input").click());
+  $("#deck-import-input").addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    const deck = state.store.decks.find((d) => d.id === state.currentDeckId);
+    if (!file || !deck) return;
+    file
+      .text()
+      .then((text) => importDeckText(deck, text))
+      .catch((err) => toast(`İçe aktarım hatası: ${err.message}`));
+  });
+  $("#deck-price-mode").addEventListener("change", (event) => {
+    const deck = state.store.decks.find((d) => d.id === state.currentDeckId);
+    if (!deck) return;
+    deck.priceMode = event.target.checked ? "cheapest" : "selected";
+    saveStore();
+    renderDeckDetail();
   });
 
   $("#btn-deck-back").addEventListener("click", () => {
@@ -1469,8 +2385,27 @@ window.PKApp = {
     if (!card) throw new Error(`card not found: ${id}`);
     return addToCollection(card, variant || "unknown", qty || 1);
   },
+  getCardById: async (id) => (await ensureCards([id])).get(id),
   renderCollection,
   renderDecks,
+  renderDeckDetail,
   buildExportPayload,
   saveStore,
+  generateAutoDeck,
+  renderAutoDeckPreview,
+  buildDeckText,
+  importDeckText,
+  createDeckFromAuto: (result, name) => {
+    const deck = normalizeDeck({
+      id: uid(),
+      name: uniqueDeckName(name || result.defaultName),
+      createdAt: Date.now(),
+      priceMode: "cheapest",
+      cards: result.cards.map((c) => ({ ...c })),
+    });
+    state.store.decks.push(deck);
+    saveStore();
+    openDeck(deck);
+    return deck.id;
+  },
 };

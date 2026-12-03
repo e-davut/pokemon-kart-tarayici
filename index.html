@@ -71,19 +71,73 @@
         <div class="toolbar">
           <input id="deck-name-input" type="text" placeholder="Yeni deste adı (ör. Zorlu Destesi)" maxlength="60" />
           <button id="btn-create-deck" class="btn small primary">+ Deste</button>
+          <button id="btn-autodeck" class="btn small ghost" title="60 kartlık tahmini bir liste üret">✨ Otomatik</button>
         </div>
+        <div id="autodeck-panel" class="autodeck hidden">
+          <div class="autodeck-head">
+            <strong>✨ Otomatik Deste</strong>
+            <button id="btn-autodeck-close" class="icon-btn" title="Kapat">✕</button>
+          </div>
+          <p class="muted small-note">
+            Bir Pokémon adı yaz ya da tür seç. 60 kartlık tahmini bir liste üretilir;
+            fiyatlar en ucuz baskıya göre hesaplanır. Listeyi kaydettikten sonra elle
+            düzenleyebilirsin.
+          </p>
+          <div class="toolbar">
+            <input id="autodeck-name" type="text" placeholder="Pokémon adı (ör. Charizard)" maxlength="60" />
+            <select id="autodeck-type">
+              <option value="">Tür seç</option>
+              <option value="Grass">Çimen</option>
+              <option value="Fire">Ateş</option>
+              <option value="Water">Su</option>
+              <option value="Lightning">Elektrik</option>
+              <option value="Psychic">Psikik</option>
+              <option value="Fighting">Dövüş</option>
+              <option value="Darkness">Karanlık</option>
+              <option value="Metal">Metal</option>
+            </select>
+          </div>
+          <div class="toolbar wrap">
+            <button id="btn-autodeck-generate" class="btn small primary">Üret</button>
+          </div>
+          <div id="autodeck-result"></div>
+        </div>
+        <p id="deck-list-summary" class="muted summary"></p>
         <div id="deck-list" class="collection-list"></div>
       </div>
       <div id="deck-detail" class="hidden">
         <div class="deck-header">
           <button id="btn-deck-back" class="btn small ghost">← Desteler</button>
           <h2 id="deck-title" class="deck-title"></h2>
+          <button id="btn-deck-rename" class="icon-btn" title="Yeniden adlandır">✎</button>
+        </div>
+        <div class="deck-stats">
+          <div class="deck-progress-row">
+            <div class="deck-progress"><span id="deck-progress-fill"></span></div>
+            <span id="deck-count" class="deck-count">0/60</span>
+          </div>
+          <p id="deck-summary" class="muted summary"></p>
+          <div id="deck-categories" class="deck-cats"></div>
+          <div class="deck-value-row">
+            <div class="deck-value"><span id="deck-value-usd">—</span><small>tahmini</small></div>
+            <div class="deck-value eur"><span id="deck-value-eur">—</span></div>
+            <label class="price-mode">
+              <input type="checkbox" id="deck-price-mode" checked />
+              En ucuz baskı
+            </label>
+          </div>
+          <div id="deck-warnings" class="deck-warnings hidden"></div>
+        </div>
+        <div class="toolbar wrap">
+          <button id="btn-deck-export" class="btn small ghost">⬇ Metin</button>
+          <button id="btn-deck-copy" class="btn small ghost">📋 Kopyala</button>
+          <button id="btn-deck-import" class="btn small ghost">⬆ İçe aktar</button>
+          <input id="deck-import-input" type="file" accept=".txt,text/plain" hidden />
         </div>
         <div class="toolbar single">
           <input id="deck-search" type="search" placeholder="Desteye kart ekle (kart adı ara)" />
         </div>
         <div id="deck-search-results" class="price-results"></div>
-        <p id="deck-summary" class="muted summary"></p>
         <div id="deck-cards" class="collection-list"></div>
       </div>
     </section>

@@ -404,6 +404,19 @@
 
   /* -------------------------------------------------------------- payload */
 
+  function supertypeOf(card) {
+    if (card.st === "P") return "Pokémon";
+    if (card.st === "T") return "Trainer";
+    if (card.st === "E") return "Energy";
+    return null;
+  }
+
+  function byReleaseDesc(a, b) {
+    const da = (a.set && a.set.releaseDate) || "";
+    const db = (b.set && b.set.releaseDate) || "";
+    return db.localeCompare(da);
+  }
+
   function toPayload(index, score) {
     const c = state.cards[index];
     const payload = {
@@ -411,8 +424,11 @@
       name: c.name,
       number: c.number,
       rarity: c.rarity,
+      supertype: supertypeOf(c),
+      subtypes: c.sub || [],
+      types: c.ty || [],
       images: { small: c.img, large: c.large },
-      set: { id: c.setId, name: c.setName },
+      set: { id: c.setId, name: c.setName, releaseDate: c.rd || null },
     };
     const prices = state.prices && state.prices[c.id];
     if (prices) {
@@ -747,11 +763,43 @@
     return out;
   }
 
+  /** Every printing of an exact card name, newest first. */
+  function printingsByName(name) {
+    const q = (name || "").trim().toLowerCase();
+    if (!q) return [];
+    const out = [];
+    for (let i = 0; i < state.cards.length; i++) {
+      const card = state.cards[i];
+      if (card.name && card.name.toLowerCase() === q) out.push(toPayload(i));
+    }
+    out.sort(byReleaseDesc);
+    return out;
+  }
+
+  /** Filtered catalog query used by the deck builder (newest first). */
+  function queryCards(opts) {
+    const o = opts || {};
+    const limit = Math.max(1, Math.min(1000, Number(o.limit) || 100));
+    const out = [];
+    for (let i = 0; i < state.cards.length; i++) {
+      const c = state.cards[i];
+      if (o.supertype && c.st !== o.supertype) continue;
+      if (o.type && !(c.ty || []).includes(o.type)) continue;
+      if (o.subtype && !(c.sub || []).includes(o.subtype)) continue;
+      if (o.minRelease && (c.rd || "") < o.minRelease) continue;
+      out.push(toPayload(i));
+    }
+    out.sort(byReleaseDesc);
+    return out.slice(0, limit);
+  }
+
   window.PKEngine = {
     init,
     identifyCanvas,
     getCard,
     searchCards,
+    printingsByName,
+    queryCards,
     ensurePrices,
     isReady: () => state.ready,
   };

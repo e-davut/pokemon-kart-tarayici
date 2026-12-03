@@ -28,6 +28,11 @@ tracks your collection, and shows market prices.
 - **Fiyatlar** — TCGplayer (USD) ve Cardmarket (EUR) piyasa verileri; eBay'de
   arama bağlantısı.
 - **Yedekleme** — JSON dışa/içe aktarım (taşınabilir biçim) ve Excel uyumlu CSV.
+- **Deste kurucu** — 60 kart sayacı, 4 kopya kuralı uyarısı, kart başına varyant
+  seçimi, “en ucuz baskı / seçili baskı” fiyatı, kategori ve set özeti; deste
+  listesini metin olarak dışa/içe aktarma.
+- **Otomatik tema destesi** — bir Pokémon ya da tür seç; uygulama 60 kartlık
+  tahmini bir liste üretip piyasa fiyatını çıkarır. Kaydedip elle düzenleyebilirsin.
 - **Özel desteler** — kendi listelerini oluştur, kart arayıp ekle.
 - **PWA** — "Ana ekrana ekle" ile tam ekran uygulama gibi kullanılır; veriler
   yüklendikten sonra tarama internet olmadan da çalışır.
@@ -73,7 +78,7 @@ Statik site; herhangi bir web sunucusu yeterlidir:
 python -m http.server 8001 --directory .
 ```
 
-Ardından `http://localhost:8001` adresini açın. İlk açılışta ~90 MB veri
+Ardından `http://localhost:8001` adresini açın. İlk açılışta ~95 MB veri
 indirilir (Wi-Fi önerilir); sonraki açılışlar tarayıcı önbelleğinden hızlıdır.
 
 ## Bilinen sınırlar ve yol haritası
@@ -83,3 +88,6 @@ indirilir (Wi-Fi önerilir); sonraki açılışlar tarayıcı önbelleğinden h�
 - Fiyatlar üretim tarihindeki snapshot'tır; tazelemek için veri paketi yenilenir.
 - Hesap/senkron yok; koleksiyon cihazda tutulur ve JSON yedeğiyle taşınabilir.
 - 53 kartın resmi kaynakta görseli yoktur; eşleşemez.
+- Otomatik tema destesi bir başlangıç noktası ve fiyat tahminidir; evrim
+  zincirleri ve format legalitesi (Standard/Expanded) hesaba katılmaz. Üretilen
+  listeyi düzenleyerek kendi destenizi kurun.
